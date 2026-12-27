@@ -431,7 +431,7 @@ export default async function handler(req, res) {
       body: JSON.stringify({
         model,
         temperature: 0.3,
-        max_tokens: 900,
+        max_tokens: 2048,
         response_format: { type: 'json_object' },
         messages: buildPromptMessages(parsed.data)
       }),
@@ -440,8 +440,20 @@ export default async function handler(req, res) {
     clearTimeout(timer);
 
     if (!upstreamResp.ok) {
+      let detail = '';
+      try {
+        const errText = await upstreamResp.text();
+        console.error('[api/ai] upstream error', { status: upstreamResp.status, model, baseUrl, body: errText.slice(0, 400) });
+        const errJson = JSON.parse(errText);
+        const rawMsg = errJson?.error?.message || (Array.isArray(errJson) ? errJson[0]?.error?.message : '') || '';
+        if (typeof rawMsg === 'string' && rawMsg.trim()) {
+          detail = ` ${rawMsg.trim().slice(0, 120)}`;
+        }
+      } catch {
+        // Ignore unparseable upstream error body
+      }
       sendJson(res, 502, {
-        error: `AI provayder xatolik qaytardi (${upstreamResp.status}).`,
+        error: `AI provayder xatolik qaytardi (${upstreamResp.status}).${detail}`,
         code: 'UPSTREAM_ERROR'
       });
       return;
@@ -450,6 +462,7 @@ export default async function handler(req, res) {
     const upstreamJson = await upstreamResp.json();
     const content = upstreamJson?.choices?.[0]?.message?.content;
     if (!content) {
+      console.error('[api/ai] upstream empty content', { model, finishReason: upstreamJson?.choices?.[0]?.finish_reason });
       sendJson(res, 502, { error: 'AI javobi bo‘sh qaytdi.', code: 'UPSTREAM_EMPTY' });
       return;
     }
@@ -462,6 +475,7 @@ export default async function handler(req, res) {
       sendJson(res, 504, { error: 'AI javobi kechikdi (timeout).', code: 'UPSTREAM_TIMEOUT' });
       return;
     }
-    sendJson(res, 502, { error: 'AI tahlilini qayta ishlab bo‘lmadi.', code: 'UPSTREAM_INVALID' });
+    console.error('[api/ai] handler error', { message: err?.message });
+    sendJson(res, 502, { error: `AI tahlilini qayta ishlab bo‘lmadi: ${String(err?.message || '').slice(0, 80)}`, code: 'UPSTREAM_INVALID' });
   }
 }

@@ -246,7 +246,16 @@
       });
       if (timer) clearTimeout(timer);
       if (!resp.ok) {
-        return { ok: false, error: 'AI server xatolik qaytardi (' + resp.status + '). Lokal tahlil ishlatildi.' };
+        let serverDetail = '';
+        try {
+          const errBody = await resp.json();
+          if (errBody && (errBody.code || errBody.error)) {
+            serverDetail = (errBody.code ? ' [' + errBody.code + ']' : '') + (errBody.error ? ' ' + errBody.error : '');
+          }
+        } catch (parseErr) {
+          // Ignore non-JSON error body
+        }
+        return { ok: false, error: 'AI xato (' + resp.status + ')' + serverDetail + ' — Lokal tahlil ishlatildi.' };
       }
       const data = await resp.json();
       if (!data || !data.grammar || !data.uzSummary) {
