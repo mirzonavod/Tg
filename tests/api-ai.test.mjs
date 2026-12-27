@@ -1,0 +1,252 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+
+import handler, {
+  verifyTelegramInitData,
+  validateAiRequest,
+  normalizeAiFeedback,
+  buildPromptMessages
+} from '../api/ai.mjs';
+
+const TEST_BOT_TOKEN = '123456789:TEST_TOKEN_FOR_UNIT_TESTS_ONLY';
+
+function signInitData(fields, botToken = TEST_BOT_TOKEN) {
+  const params = new URLSearchParams();
+  Object.entries(fields).forEach(([k, v]) => params.set(k, String(v)));
+  const pairs = [];
+  for (const [k, v] of params.entries()) pairs.push([k, v]);
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const checkStr = pairs.map(([k, v]) => `${k}=${v}`).join('\n');
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const hash = crypto.createHmac('sha256', secretKey).update(checkStr).digest('hex');
+  params.set('hash', hash);
+  return params.toString();
+}
+
+function createMockReq({ method = 'POST', body, headers = {} } = {}) {
+  const req = new EventEmitter();
+  req.method = method;
+  req.headers = { 'content-type': 'application/json', ...headers };
+  req.socket = { remoteAddress: '127.0.0.1' };
+  if (body !== undefined) {
+    req.body = body;
+  }
+  return req;
+}
+
+function createMockRes() {
+  const headers = {};
+  let endedData = '';
+  return {
+    statusCode: 200,
+    setHeader(k, v) {
+      headers[k.toLowerCase()] = v;
+    },
+    getHeader(k) {
+      return headers[k.toLowerCase()];
+    },
+    end(chunk = '') {
+      endedData += String(chunk);
+    },
+    json() {
+      return JSON.parse(endedData || '{}');
+    },
+    raw() {
+      return endedData;
+    }
+  };
+}
+
+test('verifyTelegramInitData accepts valid signature and parses user', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const userObj = { id: 998877, username: 'ali_uz', first_name: 'Ali' };
+  const initData = signInitData({
+    auth_date: nowSec,
+    query_id: 'AAHdF6IQAAAAAN0XohDhrOrc',
+    user: JSON.stringify(userObj)
+  });
+
+  const res = verifyTelegramInitData(initData, TEST_BOT_TOKEN, { nowSec });
+  assert.equal(res.ok, true);
+  assert.equal(res.user.id, 998877);
+  assert.equal(res.user.username, 'ali_uz');
+});
+
+test('verifyTelegramInitData rejects tampered payload, missing hash, expired and future auth_date', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const valid = signInitData({ auth_date: nowSec, user: JSON.stringify({ id: 1 }) });
+  const tampered = valid.replace('id%22%3A1', 'id%22%3A2');
+  assert.equal(verifyTelegramInitData(tampered, TEST_BOT_TOKEN, { nowSec }).code, 'AUTH_SIGNATURE_MISMATCH');
+
+  assert.equal(verifyTelegramInitData('', TEST_BOT_TOKEN, { nowSec }).code, 'AUTH_MISSING');
+  assert.equal(verifyTelegramInitData('auth_date=' + nowSec, TEST_BOT_TOKEN, { nowSec }).code, 'AUTH_INVALID');
+  assert.equal(verifyTelegramInitData(valid, '', { nowSec }).code, 'CONFIG_MISSING');
+
+  const expired = signInitData({ auth_date: nowSec - 90000 });
+  assert.equal(verifyTelegramInitData(expired, TEST_BOT_TOKEN, { nowSec, maxAgeSec: 86400 }).code, 'AUTH_EXPIRED');
+
+  const future = signInitData({ auth_date: nowSec + 3600 });
+  assert.equal(verifyTelegramInitData(future, TEST_BOT_TOKEN, { nowSec }).code, 'AUTH_DATE_FUTURE');
+});
+
+test('validateAiRequest checks task, level, lengths, and duration boundaries', () => {
+  const wOk = validateAiRequest({
+    task: 'writing_check',
+    level: 'b1',
+    prompt: 'Online learning',
+    text: 'I think online learning is very useful for students.'
+  });
+  assert.equal(wOk.ok, true);
+  assert.equal(wOk.data.level, 'B1');
+
+  const sOk = validateAiRequest({
+    task: 'speaking_check',
+    level: 'C1',
+    prompt: 'Automation',
+    transcript: 'Automation changes how people work across many industries.',
+    durationSec: 42.6
+  });
+  assert.equal(sOk.ok, true);
+  assert.equal(sOk.data.durationSec, 43);
+
+  assert.equal(validateAiRequest({ task: 'chat', text: 'hello world test string' }).code, 'INVALID_TASK');
+  assert.equal(validateAiRequest({ task: 'writing_check', level: 'D1', text: 'hello world test string' }).code, 'INVALID_LEVEL');
+  assert.equal(validateAiRequest({ task: 'writing_check', level: 'A1', text: 'Too short' }).code, 'TEXT_TOO_SHORT');
+  assert.equal(validateAiRequest({ task: 'writing_check', level: 'A1', text: 'a'.repeat(3501) }).code, 'TEXT_TOO_LONG');
+  assert.equal(validateAiRequest({ task: 'speaking_check', level: 'A1', transcript: 'Valid transcript here.', durationSec: 999 }).code, 'INVALID_DURATION');
+});
+
+test('normalizeAiFeedback clamps scores, strips markdown fences, and adds speaking metadata', () => {
+  const fenced = '```json\n' + JSON.stringify({
+    scores: { grammar: 120, vocab: -5, natural: 84.4, fluency: 77 },
+    grammar: 'Good overall.',
+    vocab: 'Strong linkers.',
+    natural: 'Natural tone.',
+    uzSummary: 'Yaxshi natija.',
+    rewrite: 'Corrected text.',
+    fillers: [{ label: 'um', count: 2 }, { label: '', count: 5 }]
+  }) + '\n```';
+
+  const out = normalizeAiFeedback(fenced, 'speaking_check', 'one two three four five six seven eight nine ten', 30);
+  assert.equal(out.source, 'ai');
+  assert.equal(out.scores.grammar, 100);
+  assert.equal(out.scores.vocab, 0);
+  assert.equal(out.scores.natural, 84);
+  assert.equal(out.scores.fluency, 77);
+  assert.equal(out.wpm, 20);
+  assert.deepEqual(out.fillers, [{ label: 'um', count: 2 }]);
+
+  assert.throws(() => normalizeAiFeedback('{}', 'writing_check'));
+});
+
+test('buildPromptMessages generates Uzbek coaching prompts for both tasks', () => {
+  const msgs = buildPromptMessages({
+    task: 'speaking_check',
+    level: 'B2',
+    prompt: 'Remote work',
+    content: 'I think remote work helps people save time every day.',
+    durationSec: 25
+  });
+  assert.equal(msgs.length, 2);
+  assert.match(msgs[0].content, /Uzbek/);
+  assert.match(msgs[1].content, /Speaking duration: 25 seconds/);
+});
+
+test('handler enforces method, env config, HMAC auth, and normalizes mocked upstream AI response', async () => {
+  const origEnv = { ...process.env };
+  const origFetch = global.fetch;
+
+  try {
+    // OPTIONS preflight
+    const resOpt = createMockRes();
+    await handler(createMockReq({ method: 'OPTIONS' }), resOpt);
+    assert.equal(resOpt.statusCode, 204);
+
+    // GET rejected
+    const resGet = createMockRes();
+    await handler(createMockReq({ method: 'GET' }), resGet);
+    assert.equal(resGet.statusCode, 405);
+
+    // Missing AI_API_KEY fails closed (503)
+    delete process.env.AI_API_KEY;
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    process.env.NODE_ENV = 'production';
+    const resNoKey = createMockRes();
+    await handler(createMockReq({
+      body: { task: 'writing_check', level: 'B1', text: 'I am agree that English is important.' }
+    }), resNoKey);
+    assert.equal(resNoKey.statusCode, 503);
+    assert.equal(resNoKey.json().code, 'AI_NOT_CONFIGURED');
+
+    // Invalid initData returns 401
+    process.env.AI_API_KEY = 'sk-test-fake-key';
+    process.env.TELEGRAM_BOT_TOKEN = TEST_BOT_TOKEN;
+    const resBadAuth = createMockRes();
+    await handler(createMockReq({
+      body: { task: 'writing_check', level: 'B1', text: 'I am agree that English is important.', initData: 'hash=0000' }
+    }), resBadAuth);
+    assert.equal(resBadAuth.statusCode, 401);
+
+    // Valid writing_check succeeds with mocked fetch
+    const nowSec = Math.floor(Date.now() / 1000);
+    const validInit = signInitData({ auth_date: nowSec, user: JSON.stringify({ id: 555 }) });
+    global.fetch = async () => ({
+      ok: true,
+      async json() {
+        return {
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                scores: { grammar: 82, vocab: 79, natural: 85 },
+                grammar: '"I am agree" emas — "I agree" deng.',
+                vocab: 'Bog‘lovchi so‘z qo‘shing.',
+                natural: 'Qisqa va aniq.',
+                uzSummary: 'Bitta asosiy xato tuzatildi.',
+                rewrite: 'I agree that English is important.'
+              })
+            }
+          }]
+        };
+      }
+    });
+
+    const resOk = createMockRes();
+    await handler(createMockReq({
+      body: {
+        task: 'writing_check',
+        level: 'B1',
+        prompt: 'Importance of English',
+        text: 'I am agree that English is important.',
+        initData: validInit
+      }
+    }), resOk);
+    assert.equal(resOk.statusCode, 200);
+    const bodyOk = resOk.json();
+    assert.equal(bodyOk.source, 'ai');
+    assert.equal(bodyOk.scores.grammar, 82);
+    assert.equal(bodyOk.rewrite, 'I agree that English is important.');
+
+    // Upstream failure maps to 502
+    global.fetch = async () => ({ ok: false, status: 500 });
+    const resUpErr = createMockRes();
+    await handler(createMockReq({
+      body: {
+        task: 'speaking_check',
+        level: 'B2',
+        transcript: 'I have been practicing speaking English every single day.',
+        durationSec: 20,
+        initData: validInit
+      }
+    }), resUpErr);
+    assert.equal(resUpErr.statusCode, 502);
+    assert.equal(resUpErr.json().code, 'UPSTREAM_ERROR');
+  } finally {
+    global.fetch = origFetch;
+    Object.keys(process.env).forEach((k) => {
+      if (!(k in origEnv)) delete process.env[k];
+    });
+    Object.assign(process.env, origEnv);
+  }
+});

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta name="theme-color" content="#09090b" />
+  <meta name="description" content="GRAMMA — A1 dan C2 gacha ingliz tili grammatikasi, testlar, AI Writing Lab va Speaking Studio Telegram Mini App." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090b'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23e11d48' stroke-width='3'/%3E%3C/svg%3E" />
+  <title>GRAMMA · Ingliz tili (A1–C2)</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div class="ambient-glow" aria-hidden="true"></div>
+
+    <header id="topbar" class="topbar">
+      <button id="header-back-btn" class="icon-btn header-back hidden" type="button" aria-label="Orqaga">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 18l-6-6 6-6"></path>
+        </svg>
+      </button>
+      <div class="topbar-titles">
+        <div id="topbar-eyebrow" class="topbar-eyebrow">A1 – C2 Studio</div>
+        <h1 id="topbar-title" class="topbar-title">GRAMMA</h1>
+      </div>
+      <div id="topbar-actions" class="topbar-actions"></div>
+    </header>
+
+    <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite"></div>
+
+    <main id="screen-container" class="screen-container" tabindex="-1">
+      <section class="skeleton-stack" role="status" aria-label="Yuklanmoqda">
+        <div class="skeleton-card skeleton-hero">
+          <div class="skeleton-line w-40"></div>
+          <div class="skeleton-line h-lg w-70"></div>
+          <div class="skeleton-line w-90"></div>
+          <div class="skeleton-bar"></div>
+        </div>
+        <div class="skeleton-row">
+          <div class="skeleton-card skeleton-stat">
+            <div class="skeleton-line w-50"></div>
+            <div class="skeleton-line h-lg w-60"></div>
+          </div>
+          <div class="skeleton-card skeleton-stat">
+            <div class="skeleton-line w-50"></div>
+            <div class="skeleton-line h-lg w-60"></div>
+          </div>
+        </div>
+        <div class="skeleton-card">
+          <div class="skeleton-line w-60"></div>
+          <div class="skeleton-line w-90"></div>
+          <div class="skeleton-bar"></div>
+        </div>
+        <div class="skeleton-card">
+          <div class="skeleton-line w-50"></div>
+          <div class="skeleton-line w-85"></div>
+          <div class="skeleton-bar"></div>
+        </div>
+      </section>
+    </main>
+
+    <div id="bottom-dock" class="bottom-dock">
+      <div id="bottom-bar" class="bottom-bar hidden">
+        <button id="primary-cta" class="btn-primary" type="button"></button>
+      </div>
+
+      <nav id="tab-bar" class="tab-bar" aria-label="Asosiy bo‘limlar">
+        <div class="tab-track">
+          <span id="tab-indicator" class="tab-indicator" aria-hidden="true"></span>
+          <button class="tab-btn is-active" type="button" data-tab="home" aria-current="page">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 10.5L12 3l9 7.5"></path>
+              <path d="M5 9.5V20h14V9.5"></path>
+            </svg>
+            <span>Bosh</span>
+          </button>
+          <button class="tab-btn" type="button" data-tab="quiz">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M9.5 9a2.5 2.5 0 015 .8c0 1.7-2.5 2.2-2.5 3.7"></path>
+              <circle cx="12" cy="17" r="0.6" fill="currentColor"></circle>
+            </svg>
+            <span>Test</span>
+          </button>
+          <button class="tab-btn" type="button" data-tab="writing">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 20h9"></path>
+              <path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+            </svg>
+            <span>Yozish</span>
+          </button>
+          <button class="tab-btn" type="button" data-tab="speaking">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+              <path d="M5 10v1a7 7 0 0014 0v-1"></path>
+              <path d="M12 18v3"></path>
+              <path d="M8.5 21h7"></path>
+            </svg>
+            <span>Nutq</span>
+          </button>
+        </div>
+      </nav>
+    </div>
+  </div>
+
+  <script defer src="js/telegram.js"></script>
+  <script defer src="js/store.js"></script>
+  <script defer src="js/data.js"></script>
+  <script defer src="js/backup.js"></script>
+  <script defer src="js/screens/home.js"></script>
+  <script defer src="js/screens/level.js"></script>
+  <script defer src="js/screens/rule.js"></script>
+  <script defer src="js/screens/quiz.js"></script>
+  <script defer src="js/screens/writing.js"></script>
+  <script defer src="js/screens/speaking.js"></script>
+  <script defer src="js/main.js"></script>
+</body>
+</html>

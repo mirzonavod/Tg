@@ -1,0 +1,13 @@
+# Local secrets (never commit!)
+.env
+.env.local
+.env.*.local
+
+# Vercel / Node artifacts
+.vercel
+node_modules
+*.log
+
+# OS / editor files
+.DS_Store
+Thumbs.db
