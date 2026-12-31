@@ -250,3 +250,115 @@ test('handler enforces method, env config, HMAC auth, and normalizes mocked upst
     Object.assign(process.env, origEnv);
   }
 });
+
+test('normalizeAiFeedback strips plain fences and extracts JSON from surrounding text', () => {
+  const plainFenced = 'Here is your feedback:\n```\n' + JSON.stringify({
+    scores: { grammar: 75, vocab: 80, natural: 78 },
+    grammar: 'OK',
+    uzSummary: 'Yaxshi.',
+    rewrite: 'Good sentence.'
+  }) + '\n```\nHope this helps!';
+
+  const out = normalizeAiFeedback(plainFenced, 'writing_check', 'fallback text');
+  assert.equal(out.source, 'ai');
+  assert.equal(out.scores.grammar, 75);
+  assert.equal(out.uzSummary, 'Yaxshi.');
+});
+
+test('handler normalizes Gemini base URL, sets safe reasoning_effort, and surfaces upstream diagnostics', async () => {
+  const origEnv = { ...process.env };
+  const origFetch = global.fetch;
+
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.AI_API_KEY = 'fake-gemini-key';
+    process.env.TELEGRAM_BOT_TOKEN = TEST_BOT_TOKEN;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const validInit = signInitData({ auth_date: nowSec, user: JSON.stringify({ id: 777 }) });
+
+    // Gemini 2.5 Flash without /openai suffix
+    process.env.AI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/';
+    process.env.AI_MODEL = 'gemini-2.5-flash';
+    let capturedUrl = '';
+    let capturedBody = null;
+    global.fetch = async (url, init) => {
+      capturedUrl = url;
+      capturedBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        async json() {
+          return { choices: [{ finish_reason: 'length', message: { content: '' } }] };
+        }
+      };
+    };
+
+    const resEmpty = createMockRes();
+    await handler(createMockReq({
+      body: {
+        task: 'writing_check',
+        level: 'B1',
+        text: 'I am learning English every day with my friends.',
+        initData: validInit
+      }
+    }), resEmpty);
+    assert.equal(capturedUrl, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+    assert.equal(capturedBody.max_tokens, 4096);
+    assert.equal(capturedBody.reasoning_effort, 'none');
+    assert.equal(resEmpty.statusCode, 502);
+    assert.equal(resEmpty.json().code, 'UPSTREAM_EMPTY');
+    assert.match(resEmpty.json().error, /finish_reason: length/);
+
+    // Gemini 3 model uses reasoning_effort: 'low' and surfaces provider error text
+    process.env.AI_MODEL = 'gemini-3.8-flash';
+    global.fetch = async (url, init) => {
+      capturedBody = JSON.parse(init.body);
+      return {
+        ok: false,
+        status: 404,
+        async text() {
+          return JSON.stringify({ error: { message: 'Model not found' } });
+        }
+      };
+    };
+
+    const resErr = createMockRes();
+    await handler(createMockReq({
+      body: {
+        task: 'writing_check',
+        level: 'B1',
+        text: 'I am learning English every day with my friends.',
+        initData: validInit
+      }
+    }), resErr);
+    assert.equal(capturedBody.reasoning_effort, 'low');
+    assert.equal(resErr.statusCode, 502);
+    assert.match(resErr.json().error, /Model not found/);
+
+    // OpenAI endpoint does NOT include reasoning_effort
+    process.env.AI_API_BASE_URL = 'https://api.openai.com/v1';
+    process.env.AI_MODEL = 'gpt-4o-mini';
+    global.fetch = async (url, init) => {
+      capturedUrl = url;
+      capturedBody = JSON.parse(init.body);
+      return { ok: false, status: 401, async text() { return '{}'; } };
+    };
+    const resOpenAi = createMockRes();
+    await handler(createMockReq({
+      body: {
+        task: 'writing_check',
+        level: 'B1',
+        text: 'I am learning English every day with my friends.',
+        initData: validInit
+      }
+    }), resOpenAi);
+    assert.equal(capturedUrl, 'https://api.openai.com/v1/chat/completions');
+    assert.equal('reasoning_effort' in capturedBody, false);
+  } finally {
+    global.fetch = origFetch;
+    Object.keys(process.env).forEach((k) => {
+      if (!(k in origEnv)) delete process.env[k];
+    });
+    Object.assign(process.env, origEnv);
+  }
+});
+

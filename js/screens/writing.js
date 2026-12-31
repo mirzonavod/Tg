@@ -264,6 +264,9 @@
       return { ok: true, feedback: data };
     } catch (e) {
       if (timer) clearTimeout(timer);
+      if (e && e.name === 'AbortError') {
+        return { ok: false, error: 'AI javobi kechikdi (timeout). Lokal tahlil ishlatildi.' };
+      }
       return { ok: false, error: 'AI serverga ulanib bo‘lmadi. Lokal tahlil ishlatildi.' };
     }
   }

@@ -3,7 +3,7 @@
   "cleanUrls": true,
   "functions": {
     "api/ai.mjs": {
-      "maxDuration": 15,
+      "maxDuration": 30,
       "memory": 256
     }
   },

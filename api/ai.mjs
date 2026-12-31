@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 const VALID_TASKS = new Set(['writing_check', 'speaking_check']);
 const VALID_LEVELS = new Set(['A1', 'A2', 'B1', 'B2', 'C1', 'C2']);
 const DEFAULT_MAX_AGE_SEC = 86400; // 24 hours
-const DEFAULT_TIMEOUT_MS = 12000;
+const DEFAULT_TIMEOUT_MS = 20000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQ = 12;
 
@@ -200,8 +200,18 @@ function cleanText(val, maxLen = 1200) {
 export function normalizeAiFeedback(raw, task, fallbackText = '', durationSec = 0) {
   let obj = raw;
   if (typeof raw === 'string') {
-    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-    obj = JSON.parse(cleaned);
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+    try {
+      obj = JSON.parse(cleaned);
+    } catch {
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        obj = JSON.parse(cleaned.slice(start, end + 1));
+      } else {
+        throw new Error('AI response is not valid JSON');
+      }
+    }
   }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
     throw new Error('AI response is not a JSON object');
@@ -414,9 +424,28 @@ export default async function handler(req, res) {
     return;
   }
 
-  const baseUrl = (process.env.AI_API_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  let baseUrl = (process.env.AI_API_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  if (/^https:\/\/generativelanguage\.googleapis\.com\/v1beta$/i.test(baseUrl)) {
+    baseUrl = `${baseUrl}/openai`;
+  }
+  const isGeminiOpenAi = /^https:\/\/generativelanguage\.googleapis\.com\//i.test(baseUrl);
   const model = (process.env.AI_MODEL || 'gpt-4o-mini').trim();
   const timeoutMs = Math.min(25000, Math.max(4000, Number(process.env.AI_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS));
+
+  const requestPayload = {
+    model,
+    temperature: 0.3,
+    max_tokens: 4096,
+    response_format: { type: 'json_object' },
+    messages: buildPromptMessages(parsed.data)
+  };
+  if (isGeminiOpenAi) {
+    if (/^gemini-2\.5-flash/i.test(model)) {
+      requestPayload.reasoning_effort = 'none';
+    } else if (/^gemini-(?:2\.5-pro|3)/i.test(model)) {
+      requestPayload.reasoning_effort = 'low';
+    }
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -428,13 +457,7 @@ export default async function handler(req, res) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${aiApiKey}`
       },
-      body: JSON.stringify({
-        model,
-        temperature: 0.3,
-        max_tokens: 2048,
-        response_format: { type: 'json_object' },
-        messages: buildPromptMessages(parsed.data)
-      }),
+      body: JSON.stringify(requestPayload),
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -462,8 +485,10 @@ export default async function handler(req, res) {
     const upstreamJson = await upstreamResp.json();
     const content = upstreamJson?.choices?.[0]?.message?.content;
     if (!content) {
-      console.error('[api/ai] upstream empty content', { model, finishReason: upstreamJson?.choices?.[0]?.finish_reason });
-      sendJson(res, 502, { error: 'AI javobi bo‘sh qaytdi.', code: 'UPSTREAM_EMPTY' });
+      const finishReason = upstreamJson?.choices?.[0]?.finish_reason;
+      console.error('[api/ai] upstream empty content', { model, finishReason });
+      const reasonSuffix = finishReason ? ` (finish_reason: ${finishReason})` : '';
+      sendJson(res, 502, { error: `AI javobi bo‘sh qaytdi${reasonSuffix}.`, code: 'UPSTREAM_EMPTY' });
       return;
     }
 

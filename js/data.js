@@ -1610,7 +1610,7 @@
   // MUHIM: API kalit (AI_API_KEY) yoki bot tokenni bu faylga HECH QACHON yozmang!
   const AI_CONFIG = {
     endpoint: '/api/ai',
-    timeoutMs: 12000,
+    timeoutMs: 22000,
     maxChars: 3500
   };
 
