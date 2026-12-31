@@ -200,7 +200,11 @@ function cleanText(val, maxLen = 1200) {
 export function normalizeAiFeedback(raw, task, fallbackText = '', durationSec = 0) {
   let obj = raw;
   if (typeof raw === 'string') {
-    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
+    const cleaned = raw
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```\s*$/i, '')
+      .trim();
     try {
       obj = JSON.parse(cleaned);
     } catch {
@@ -264,23 +268,21 @@ export function buildPromptMessages(reqData) {
     ? [
         'You are an experienced English speaking coach for Uzbek learners (CEFR A1–C2).',
         'Evaluate the learner\'s spoken transcript strictly and kindly in clear Uzbek (Latin script, using o‘ / g‘).',
-        'Quote short corrected English phrases inside the Uzbek feedback where helpful.',
-        'Return ONLY valid JSON with keys:',
-        'scores: { grammar: 0-100, vocab: 0-100, natural: 0-100, fluency: 0-100 },',
-        'grammar: string (in Uzbek), vocab: string (in Uzbek), natural: string (in Uzbek),',
-        'uzSummary: string (short actionable Uzbek summary),',
-        'rewrite: string (natural corrected English version of the response),',
-        'fillers: array of { label: string, count: number }.'
+        'When quoting short corrected English phrases inside Uzbek feedback, ALWAYS use single quotes (\'...\') — NEVER unescaped double quotes.',
+        'Do NOT include markdown fences, comments, or any text outside the JSON object.',
+        'Respond with ONLY this exact JSON shape:',
+        '{"scores":{"grammar":0,"vocab":0,"natural":0,"fluency":0},"grammar":"Uzbek feedback","vocab":"Uzbek feedback","natural":"Uzbek feedback","uzSummary":"Short Uzbek summary","rewrite":"Natural corrected English","fillers":[{"label":"um","count":1}]}',
+        'Scores must be integers from 0 to 100. Use [] for fillers if none were found.'
       ].join(' ')
     : [
         'You are an experienced English writing & grammar coach for Uzbek learners (CEFR A1–C2).',
         'Evaluate the learner\'s English text clearly in Uzbek (Latin script, using o‘ / g‘).',
         'Highlight exact grammar mistakes (especially L1 Uzbek transfer traps), vocabulary/linker upgrades, and naturalness.',
-        'Return ONLY valid JSON with keys:',
-        'scores: { grammar: 0-100, vocab: 0-100, natural: 0-100 },',
-        'grammar: string (in Uzbek), vocab: string (in Uzbek), natural: string (in Uzbek),',
-        'uzSummary: string (short actionable Uzbek summary),',
-        'rewrite: string (natural corrected English version preserving the learner\'s meaning).'
+        'When quoting short English phrases inside Uzbek feedback, ALWAYS use single quotes (\'...\') — NEVER unescaped double quotes.',
+        'Do NOT include markdown fences, comments, or any text outside the JSON object.',
+        'Respond with ONLY this exact JSON shape:',
+        '{"scores":{"grammar":0,"vocab":0,"natural":0},"grammar":"Uzbek feedback","vocab":"Uzbek feedback","natural":"Uzbek feedback","uzSummary":"Short Uzbek summary","rewrite":"Natural corrected English"}',
+        'Scores must be integers from 0 to 100.'
       ].join(' ');
 
   const userParts = [
@@ -451,38 +453,99 @@ export default async function handler(req, res) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const upstreamResp = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${aiApiKey}`
-      },
-      body: JSON.stringify(requestPayload),
-      signal: controller.signal
-    });
-    clearTimeout(timer);
+    const callUpstream = (payload) =>
+      fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${aiApiKey}`
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+
+    let upstreamResp = await callUpstream(requestPayload);
 
     if (!upstreamResp.ok) {
       let detail = '';
+      let errJson = null;
+      let rawMsg = '';
       try {
         const errText = await upstreamResp.text();
         console.error('[api/ai] upstream error', { status: upstreamResp.status, model, baseUrl, body: errText.slice(0, 400) });
-        const errJson = JSON.parse(errText);
-        const rawMsg = errJson?.error?.message || (Array.isArray(errJson) ? errJson[0]?.error?.message : '') || '';
+        errJson = JSON.parse(errText);
+        rawMsg = errJson?.error?.message || (Array.isArray(errJson) ? errJson[0]?.error?.message : '') || '';
         if (typeof rawMsg === 'string' && rawMsg.trim()) {
           detail = ` ${rawMsg.trim().slice(0, 120)}`;
         }
       } catch {
         // Ignore unparseable upstream error body
       }
-      sendJson(res, 502, {
-        error: `AI provayder xatolik qaytardi (${upstreamResp.status}).${detail}`,
-        code: 'UPSTREAM_ERROR'
-      });
-      return;
+
+      const errCode = String(errJson?.error?.code || '');
+      const isJsonFormatError =
+        upstreamResp.status === 400 &&
+        (errCode === 'json_validate_failed' || /failed to validate json|response_format/i.test(String(rawMsg)));
+
+      if (isJsonFormatError) {
+        // 1. Try salvaging failed_generation directly (zero extra latency if JSON is wrapped in fences/text)
+        const failedGen = errJson?.error?.failed_generation;
+        if (typeof failedGen === 'string' && failedGen.trim()) {
+          try {
+            const salvaged = normalizeAiFeedback(failedGen, parsed.data.task, parsed.data.content, parsed.data.durationSec);
+            clearTimeout(timer);
+            sendJson(res, 200, salvaged);
+            return;
+          } catch {
+            // Fall through to retry without strict response_format
+          }
+        }
+
+        // 2. Retry once without strict response_format so providers like Groq don't fail with HTTP 400
+        const retryPayload = { ...requestPayload };
+        delete retryPayload.response_format;
+        retryPayload.messages = [
+          ...requestPayload.messages,
+          {
+            role: 'system',
+            content: 'Output strictly one valid raw JSON object only. No markdown, no extra text, and use single quotes inside Uzbek string values.'
+          }
+        ];
+        console.warn('[api/ai] retrying without response_format after 400 JSON validation error', { model, baseUrl });
+        upstreamResp = await callUpstream(retryPayload);
+
+        if (!upstreamResp.ok) {
+          let retryDetail = detail;
+          try {
+            const retryErrText = await upstreamResp.text();
+            console.error('[api/ai] retry upstream error', { status: upstreamResp.status, model, baseUrl, body: retryErrText.slice(0, 400) });
+            const retryErrJson = JSON.parse(retryErrText);
+            const retryMsg = retryErrJson?.error?.message || '';
+            if (typeof retryMsg === 'string' && retryMsg.trim()) {
+              retryDetail = ` ${retryMsg.trim().slice(0, 120)}`;
+            }
+          } catch {
+            // Ignore unparseable retry error body
+          }
+          clearTimeout(timer);
+          sendJson(res, 502, {
+            error: `AI provayder xatolik qaytardi (${upstreamResp.status}).${retryDetail}`,
+            code: 'UPSTREAM_ERROR'
+          });
+          return;
+        }
+      } else {
+        clearTimeout(timer);
+        sendJson(res, 502, {
+          error: `AI provayder xatolik qaytardi (${upstreamResp.status}).${detail}`,
+          code: 'UPSTREAM_ERROR'
+        });
+        return;
+      }
     }
 
     const upstreamJson = await upstreamResp.json();
+    clearTimeout(timer);
     const content = upstreamJson?.choices?.[0]?.message?.content;
     if (!content) {
       const finishReason = upstreamJson?.choices?.[0]?.finish_reason;

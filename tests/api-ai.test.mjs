@@ -362,3 +362,122 @@ test('handler normalizes Gemini base URL, sets safe reasoning_effort, and surfac
   }
 });
 
+test('normalizeAiFeedback strips <think> blocks and handler recovers from 400 json_validate_failed', async () => {
+  const withThink = '<think>Analyzing grammar...</think>\n```json\n' + JSON.stringify({
+    scores: { grammar: 88, vocab: 82, natural: 84 },
+    grammar: "Yaxshi, lekin 'I agree' deng.",
+    uzSummary: 'Bitta kichik tuzatish.',
+    rewrite: 'I agree with you.'
+  }) + '\n```';
+  const parsedThink = normalizeAiFeedback(withThink, 'writing_check', 'fallback');
+  assert.equal(parsedThink.scores.grammar, 88);
+
+  const origEnv = { ...process.env };
+  const origFetch = global.fetch;
+
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.AI_API_KEY = 'fake-groq-key';
+    process.env.AI_API_BASE_URL = 'https://api.groq.com/openai/v1';
+    process.env.AI_MODEL = 'llama-3.1-8b-instant';
+    process.env.TELEGRAM_BOT_TOKEN = TEST_BOT_TOKEN;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const validInit = signInitData({ auth_date: nowSec, user: JSON.stringify({ id: 888 }) });
+
+    // Case 1: salvageable failed_generation returns 200 without retry
+    let calls = 0;
+    global.fetch = async () => {
+      calls += 1;
+      return {
+        ok: false,
+        status: 400,
+        async text() {
+          return JSON.stringify({
+            error: {
+              code: 'json_validate_failed',
+              message: "Failed to validate JSON. Please adjust your prompt. See 'failed_generation' for more details.",
+              failed_generation: withThink
+            }
+          });
+        }
+      };
+    };
+
+    const resSalvage = createMockRes();
+    await handler(createMockReq({
+      body: {
+        task: 'writing_check',
+        level: 'A1',
+        text: 'How nice you are need to know about my day.',
+        initData: validInit
+      }
+    }), resSalvage);
+    assert.equal(calls, 1);
+    assert.equal(resSalvage.statusCode, 200);
+    assert.equal(resSalvage.json().source, 'ai');
+    assert.equal(resSalvage.json().scores.grammar, 88);
+
+    // Case 2: unparseable failed_generation retries once without response_format
+    calls = 0;
+    let retryBody = null;
+    global.fetch = async (_url, init) => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 400,
+          async text() {
+            return JSON.stringify({
+              error: {
+                code: 'json_validate_failed',
+                message: "Failed to validate JSON. Please adjust your prompt. See 'failed_generation' for more details.",
+                failed_generation: '{broken json'
+              }
+            });
+          }
+        };
+      }
+      retryBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        async json() {
+          return {
+            choices: [{
+              message: {
+                content: '```json\n' + JSON.stringify({
+                  scores: { grammar: 62, vocab: 65, natural: 60 },
+                  grammar: "Gap tartibini to‘g‘rilang: 'It is nice to know you.'",
+                  uzSummary: 'Gap tuzilishi soddalashtirildi.',
+                  rewrite: 'It is nice to know you.'
+                }) + '\n```'
+              }
+            }]
+          };
+        }
+      };
+    };
+
+    const resRetry = createMockRes();
+    await handler(createMockReq({
+      body: {
+        task: 'writing_check',
+        level: 'A1',
+        text: 'How nice you are need to know about my day.',
+        initData: validInit
+      }
+    }), resRetry);
+    assert.equal(calls, 2);
+    assert.equal('response_format' in retryBody, false);
+    assert.equal(resRetry.statusCode, 200);
+    assert.equal(resRetry.json().source, 'ai');
+    assert.equal(resRetry.json().scores.grammar, 62);
+  } finally {
+    global.fetch = origFetch;
+    Object.keys(process.env).forEach((k) => {
+      if (!(k in origEnv)) delete process.env[k];
+    });
+    Object.assign(process.env, origEnv);
+  }
+});
+
+
